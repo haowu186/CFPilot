@@ -1,7 +1,7 @@
 name: Sync upstream
 
-# 每天把上游 haowu186/CFPilot 的 main 合进 fork 的 main，
-# push 后由 deploy.yml 自动部署新版本。
+# 每天把上游 xmwengxing/CFPilot 的 main 合进 fork 的 main，
+# 有新提交才触发 deploy.yml 部署新版本。
 # fork 里的定时工作流默认是停用的：第一次要进 Actions 页签点 Enable。
 
 on:
@@ -24,6 +24,7 @@ jobs:
           fetch-depth: 0
 
       - name: 合并上游
+        id: merge
         run: |
           git config user.name "cfpilot-sync"
           git config user.email "cfpilot-sync@users.noreply.github.com"
@@ -32,15 +33,18 @@ jobs:
 
           if git merge-base --is-ancestor upstream/main HEAD; then
             echo "已是最新，无需同步"
+            echo "changed=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
 
-          # [skip deploy] 让 deploy.yml 跳过这次的 push；
-          # 实际部署由下面单独触发（避免两次并行部署抢 KV 清单）
+          # [skip deploy] 让 deploy.yml 跳过这次 push 自带的触发；
+          # 部署由下面单独触发，避免两次并行部署抢同一个 KV 清单
           git merge --no-edit -m "chore: sync upstream [skip deploy]" upstream/main
           git push origin HEAD:main
+          echo "changed=true" >> "$GITHUB_OUTPUT"
 
       - name: 触发部署
+        if: steps.merge.outputs.changed == 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: gh workflow run deploy.yml -R "$GITHUB_REPOSITORY" --ref main
