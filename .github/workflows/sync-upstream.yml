@@ -1,0 +1,46 @@
+name: Sync upstream
+
+# 每天把上游 haowu186/CFPilot 的 main 合进 fork 的 main，
+# push 后由 deploy.yml 自动部署新版本。
+# fork 里的定时工作流默认是停用的：第一次要进 Actions 页签点 Enable。
+
+on:
+  schedule:
+    # 每天 03:23 UTC = 11:23 北京时间，避开整点排队
+    - cron: '23 3 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  actions: write   # gh workflow run 需要它
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+
+      - name: 合并上游
+        run: |
+          git config user.name "cfpilot-sync"
+          git config user.email "cfpilot-sync@users.noreply.github.com"
+          git remote add upstream https://github.com/xmwengxing/CFPilot.git
+          git fetch upstream main
+
+          if git merge-base --is-ancestor upstream/main HEAD; then
+            echo "已是最新，无需同步"
+            exit 0
+          fi
+
+          # [skip deploy] 让 deploy.yml 跳过这次的 push；
+          # 实际部署由下面单独触发（避免两次并行部署抢 KV 清单）
+          git merge --no-edit -m "chore: sync upstream [skip deploy]" upstream/main
+          git push origin HEAD:main
+
+      - name: 触发部署
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh workflow run deploy.yml --ref main

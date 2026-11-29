@@ -1,0 +1,50 @@
+name: Deploy CFPilot
+
+# 用官方 CLI 把「仓库当前代码」部署到 Cloudflare。
+# 幂等：部署清单写在 KV 的 CFP_DEPLOY_MANIFEST 里，
+# 版本没变化时 CLI 自动跳过，不会反复触发平台审核。
+# 首次要手工跑一次（workflow_dispatch），之后靠 push / 上游同步触发。
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: cfpilot-deploy
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  deploy:
+    # 上游同步工作流推的提交带 [skip deploy]，避免同步→部署→同步死循环
+    if: github.event_name == 'workflow_dispatch' || !contains(github.event.head_commit.message, '[skip deploy]')
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '20'
+          cache: npm
+
+      - name: 安装依赖
+        run: npm ci
+
+      - name: 构建控制面 / 数据面 / CLI
+        run: npm run build
+
+      - name: 部署（更新模式自动复用已有 UUID 与订阅地址）
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CF_API_TOKEN }}
+          CF_ACCOUNT_ID: ${{ secrets.CF_ACCOUNT_ID }}
+        run: |
+          node packages/cli/dist/cli.js deploy \
+            --token "$CLOUDFLARE_API_TOKEN" \
+            --account "$CF_ACCOUNT_ID" \
+            --data-plane pages \
+            --yes
