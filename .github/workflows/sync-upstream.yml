@@ -51,18 +51,20 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          BODY=$(git log --oneline main..HEAD | head -40)
+          git log --oneline main..HEAD | head -40 > /tmp/commits.txt
+          cat > /tmp/pr-body.md <<'EOF'
+          上游 xmwengxing/CFPilot 有新提交，**合并这个 PR 才会触发部署**；不合并线上保持原样。
+
+          ### 包含的提交
+
+          ```
+          EOF
+          cat /tmp/commits.txt >> /tmp/pr-body.md
+          printf '\n```\n\n合并后自动执行 deploy.yml：复用现有实例的 UUID / WS 路径 / 面板密码，订阅地址不变。\n' >> /tmp/pr-body.md
+
           gh pr create \
             --base main \
             --head upstream-sync \
             --title "上游更新：合并后才部署" \
-            --body "上游 xmwengxing/CFPilot 有新提交，**合并这个 PR 才会触发部署**；不合并线上保持原样。
-
-          ### 包含的提交
-
-          \`\`\`
-          $BODY
-          \`\`\`
-
-          合并后自动执行 deploy.yml：复用现有实例的 UUID / WS 路径 / 面板密码，订阅地址不变。" 
+            --body-file /tmp/pr-body.md \
           || gh pr view upstream-sync --json url --jq '"已有未合并的 PR：" + .url'
