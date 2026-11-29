@@ -3,7 +3,10 @@ name: Deploy CFPilot
 # 用官方 CLI 把「仓库当前代码」部署到 Cloudflare。
 # 幂等：部署清单写在 KV 的 CFP_DEPLOY_MANIFEST 里，
 # 版本没变化时 CLI 自动跳过，不会反复触发平台审核。
-# 首次要手工跑一次（workflow_dispatch），之后靠 push / 上游同步触发。
+#
+# 审批：job 绑定 environment=production（已配置 Required reviewers = haowu186）。
+# 触发后任务会停在 “Waiting for review”，GitHub 会给你发邮件；
+# 在 Actions 运行页点 Approve 才会真正开始构建与部署，点 Reject 则不动线上。
 
 on:
   push:
@@ -19,7 +22,10 @@ permissions:
 
 jobs:
   deploy:
-    # 上游同步工作流推的提交带 [skip deploy]，避免同步→部署→同步死循环
+    environment:
+      name: production
+      url: https://o8ycfwwd.pages.dev/p-5cq9smrl
+    # 带 [skip deploy] 的提交（比如纯文档改动）直接跳过
     if: github.event_name == 'workflow_dispatch' || !contains(github.event.head_commit.message, '[skip deploy]')
     runs-on: ubuntu-latest
     timeout-minutes: 30
