@@ -1,9 +1,19 @@
 name: Sync upstream
 
-# 每天检查上游 xmwengxing/CFPilot 有没有新提交。
-# 有新提交就合进 fork 的 main 并 push；push 会触发 deploy.yml，
-# 而 deploy.yml 绑定 environment=production，会停下来等你邮件审批。
-# 不批准 → 线上不动；批准 → 自动构建部署（UUID / 订阅地址不变）。
+# 每天对齐上游 xmwengxing/CFPilot。
+#
+# 历史包袱：上游多次 force-push / 重写历史，fork 与上游的 commit 谱系已经分叉。
+# 用 `git merge upstream/main` 会稳定产生几十个冲突（生成物、zip、README 都冲突），
+# 从 2026-11-30 起每天的同步都是失败的。
+#
+# 现在的做法是「硬对齐」：
+#   1. 直接 reset --hard 到 upstream/main（fork 变成上游的镜像）；
+#   2. 从旧提交里把 fork 专属的两个工作流捞回来（上游没有这两个文件）；
+#   3. force-with-lease 推回 main。
+#
+# 这样没有冲突，且每天上游有任何新提交都会被同步下来；push 会触发 deploy.yml，
+# 而 deploy.yml 绑定 environment=production，会停下来等邮件审批。
+# 不批准 → 线上不动；批准 → 构建部署（UUID / 订阅地址不变）。
 
 on:
   schedule:
@@ -11,23 +21,32 @@ on:
     - cron: '23 3 * * *'
   workflow_dispatch:
 
+concurrency:
+  group: sync-upstream
+  cancel-in-progress: false
+
 permissions:
   contents: write
 
 jobs:
   sync:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
 
     steps:
       - uses: actions/checkout@v5
         with:
           fetch-depth: 0
 
-      - name: 合并上游并推送（推送即触发待审批的部署）
+      - name: 对齐上游并推送（推送即触发待审批的部署）
         run: |
+          set -euo pipefail
+
           git config user.name "cfpilot-sync"
           git config user.email "cfpilot-sync@users.noreply.github.com"
-          git remote add upstream https://github.com/xmwengxing/CFPilot.git
+
+          git remote add upstream https://github.com/xmwengxing/CFPilot.git 2>/dev/null \
+            || git remote set-url upstream https://github.com/xmwengxing/CFPilot.git
           git fetch upstream main
 
           if git merge-base --is-ancestor upstream/main HEAD; then
@@ -35,6 +54,17 @@ jobs:
             exit 0
           fi
 
-          # 合并冲突会在这里失败 → 上游改了同一处代码，需要人工处理
-          git merge --no-edit upstream/main
-          git push origin HEAD:main
+          OLD=$(git rev-parse HEAD)
+          UPSTREAM_SHA=$(git rev-parse --short upstream/main)
+
+          git reset --hard upstream/main
+
+          # fork 专属：这两个工作流上游没有，reset 之后要从旧提交里恢复
+          git checkout "$OLD" -- \
+            .github/workflows/deploy.yml \
+            .github/workflows/sync-upstream.yml
+
+          git add -A
+          git commit -m "ci: sync to upstream ${UPSTREAM_SHA}"
+
+          git push --force-with-lease origin HEAD:main
