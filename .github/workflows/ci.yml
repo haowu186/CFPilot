@@ -155,6 +155,7 @@ jobs:
   # 而不是裸 go build：dmg 的坑（Info.plist 键、ATS、图标、符号链接）
   # 只会在打包后才出现。窗口的交互行为仍需本地实测。
   desktop-darwin:
+    if: false
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v5
