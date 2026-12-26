@@ -1,0 +1,93 @@
+name: Deploy CFPilot
+
+# 用官方 CLI 把「仓库当前代码」部署到 Cloudflare。
+# 幂等：部署清单写在 KV 的 CFP_DEPLOY_MANIFEST 里，
+# 版本没变化时 CLI 自动跳过，不会反复触发平台审核。
+#
+# 审批：job 绑定 environment=production（已配置 Required reviewers = haowu186）。
+# 触发后任务会停在 “Waiting for review”，GitHub 会给你发邮件；
+# 在 Actions 运行页点 Approve 才会真正开始构建与部署，点 Reject 则不动线上。
+#
+# 权限：只用 contents: read（不写仓库），Cloudflare 侧用最小权限 Token
+# （Pages Write + Workers KV Storage Write，见仓库 Secrets 说明）。
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: cfpilot-deploy
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  deploy:
+    environment:
+      name: production
+      url: https://o8ycfwwd.pages.dev/p-5cq9smrl
+    # 带 [skip deploy] 的提交（比如纯文档改动）直接跳过
+    if: github.event_name == 'workflow_dispatch' || !contains(github.event.head_commit.message, '[skip deploy]')
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '20'
+          cache: npm
+
+      - name: 校验部署凭据
+        env:
+          CF_TOKEN: ${{ secrets.CF_API_TOKEN }}
+          CF_ACCOUNT: ${{ secrets.CF_ACCOUNT_ID }}
+        run: |
+          test -n "$CF_TOKEN" || { echo "::error::缺少 CF_API_TOKEN（请在仓库 Secrets 里配置）"; exit 1; }
+          test -n "$CF_ACCOUNT" || { echo "::error::缺少 CF_ACCOUNT_ID（请在仓库 Secrets 里配置）"; exit 1; }
+          case "$CF_TOKEN" in
+            cfat_*|cfut_*) echo "Token 格式正常" ;;
+            *) echo "::warning::Token 前缀非 cfat_/cfut_，请确认是否为 Cloudflare API Token" ;;
+          esac
+
+      - name: 安装依赖
+        run: npm ci --prefer-offline --no-audit --fund=false
+
+      - name: 构建控制面 / 数据面 / CLI
+        run: npm run build
+
+      - name: 部署（更新模式自动复用已有 UUID 与订阅地址）
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CF_API_TOKEN }}
+          CF_ACCOUNT_ID: ${{ secrets.CF_ACCOUNT_ID }}
+        run: |
+          node packages/cli/dist/cli.js deploy \
+            --token "$CLOUDFLARE_API_TOKEN" \
+            --account "$CF_ACCOUNT_ID" \
+            --data-plane pages \
+            --yes
+
+      - name: 部署后健康检查（仅提示，不阻断）
+        continue-on-error: true
+        run: |
+          for url in https://i2x4tr1fxn.pages.dev/ https://o8ycfwwd.pages.dev/; do
+            code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 15 "$url" || echo 000)
+            echo "$url -> $code"
+          done
+
+      - name: 写入运行摘要
+        if: always()
+        run: |
+          {
+            echo "### CFPilot 部署"
+            echo ""
+            echo "| 组件 | 地址 |"
+            echo "| --- | --- |"
+            echo "| 控制面（面板/订阅） | https://o8ycfwwd.pages.dev/p-5cq9smrl |"
+            echo "| 数据面（节点） | https://i2x4tr1fxn.pages.dev |"
+            echo ""
+            echo "提交：\`${GITHUB_SHA}\`"
+          } >> "$GITHUB_STEP_SUMMARY"
